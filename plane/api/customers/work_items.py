@@ -8,6 +8,7 @@ from plane.models.customers import (
     CustomerWorkItem,
     LinkCustomerWorkItems,
     LinkCustomerWorkItemsResponse,
+    ManageCustomerWorkItems,
 )
 
 
@@ -32,12 +33,15 @@ class CustomerWorkItems(BaseResource):
         """List the work items linked to a customer.
 
         This endpoint is not paginated and returns every linked work item.
+        The route ignores ``customer_request_id`` and ``search``, so both filters
+        are applied here; the request filter costs one extra call.
 
         Args:
             workspace_slug: The workspace slug identifier
             customer_id: UUID of the customer
             customer_request_id: Only return work items linked via this request
-            search: Match on work item name, sequence ID or project identifier
+            search: Case-insensitive match on work item name, sequence ID,
+                project identifier or ``IDENT-123`` reference
             params: Additional query parameters
         """
         query: dict[str, Any] = dict(params or {})
@@ -47,7 +51,37 @@ class CustomerWorkItems(BaseResource):
             query["search"] = search
 
         response = self._get(
-            f"{workspace_slug}/customers/{customer_id}/issues", params=query or None
+            f"{workspace_slug}/customers/{customer_id}/work-items", params=query or None
+        )
+        items = [CustomerWorkItem.model_validate(item) for item in response]
+
+        if customer_request_id:
+            request = self._get(
+                f"{workspace_slug}/customers/{customer_id}/requests/{customer_request_id}"
+            )
+            linked = {str(item_id) for item_id in request.get("work_item_ids") or []}
+            items = [item for item in items if item.id in linked]
+        if search:
+            items = [item for item in items if _matches(item, search)]
+        return items
+
+    def manage(
+        self,
+        workspace_slug: str,
+        customer_id: str,
+        data: ManageCustomerWorkItems,
+    ) -> list[CustomerWorkItem]:
+        """Link and unlink work items in one call.
+
+        Args:
+            workspace_slug: The workspace slug identifier
+            customer_id: UUID of the customer
+            data: The work items to link or unlink. `customer_request_id`
+                attaches new links to that request.
+        """
+        response = self._post(
+            f"{workspace_slug}/customers/{customer_id}/work-items",
+            data.model_dump(exclude_none=True),
         )
         return [CustomerWorkItem.model_validate(item) for item in response]
 
@@ -100,3 +134,13 @@ class CustomerWorkItems(BaseResource):
         return self._delete(
             f"{workspace_slug}/customers/{customer_id}/issues/{work_item_id}", params=query
         )
+
+
+def _matches(item: CustomerWorkItem, search: str) -> bool:
+    needle = search.strip().lower()
+    identifier = (item.project_identifier or "").lower()
+    sequence = "" if item.sequence_id is None else str(item.sequence_id)
+    haystack = [(item.name or "").lower(), identifier, sequence]
+    if identifier and sequence:
+        haystack.append(f"{identifier}-{sequence}")
+    return any(needle in value for value in haystack)
