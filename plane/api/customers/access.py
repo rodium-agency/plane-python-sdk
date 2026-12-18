@@ -26,7 +26,12 @@ class CustomerAccess(BaseResource):
         customer_id: str,
         data: CustomerAccessUpdate,
     ) -> Customer:
-        """Revoke, restore, or set the expiry of the customer's public portal."""
+        """Revoke, restore, or set the expiry of the customer's public portal.
+
+        Fields left as ``None`` are not sent, so they keep their current value:
+        revoking access does not touch the expiry. This method cannot clear an
+        existing expiry.
+        """
         response = self._patch(
             f"{workspace_slug}/customers/{customer_id}/access",
             data.model_dump(exclude_none=True),
